@@ -1,0 +1,507 @@
+﻿<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pieski i Kotki AR</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#ff8caa">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#cfe8ff;font-family:system-ui,sans-serif}
+  canvas{display:block}
+  #ui{position:fixed;inset:0;pointer-events:none}
+  #ui>*{pointer-events:auto}
+  #burger{position:absolute;top:14px;left:14px;width:52px;height:52px;border-radius:14px;border:0;background:#fff;box-shadow:0 2px 10px #0003;font-size:28px;cursor:pointer}
+  #menu{position:absolute;top:76px;left:14px;background:#fff;border-radius:16px;padding:14px 18px;box-shadow:0 4px 18px #0003;display:none;min-width:220px}
+  #menu h3{margin:0 0 10px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0;font-size:20px}
+  .row button{width:40px;height:40px;border-radius:10px;border:0;background:#ffb3c7;font-size:22px;cursor:pointer}
+  #enter{position:absolute;bottom:22px;left:50%;transform:translateX(-50%);padding:16px 28px;border:0;border-radius:30px;background:#ff5c8a;color:#fff;font-size:20px;font-weight:700;cursor:pointer;box-shadow:0 4px 14px #0004}
+  #hint{position:absolute;top:18px;right:18px;max-width:260px;text-align:right;color:#234;font-size:14px}
+</style>
+</head>
+<body>
+<div id="ui">
+  <button id="burger" title="Menu">☰</button>
+  <div id="menu">
+    <h3>Zwierzaki</h3>
+    <div class="row">🐶 Pieski <span><button data-t="dog" data-d="-1">−</button> <b id="nd">2</b> <button data-t="dog" data-d="1">+</button></span></div>
+    <div class="row">🐱 Koty <span><button data-t="cat" data-d="-1">−</button> <b id="nc">2</b> <button data-t="cat" data-d="1">+</button></span></div>
+  </div>
+  <div id="hint">Na komputerze: przesuwaj myszką po zwierzakach, żeby je głaskać ❤</div>
+  <button id="enter" style="display:none">Wejdź w AR (Quest)</button>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "./three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const MAX = 12;
+const counts = { dog: 2, cat: 2 };
+
+// ---------- scena ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xcfe8ff);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.02, 50);
+camera.position.set(0, 1.5, 3);
+camera.lookAt(0, 0.3, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.prepend(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9999aa, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(1, 3, 2);
+scene.add(sun);
+
+const floor = new THREE.Mesh(new THREE.CircleGeometry(3, 48), new THREE.MeshStandardMaterial({ color: 0x9be39b }));
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+// ---------- zwierzaki ----------
+const mat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 });
+const black = mat(0x111111);
+const DOG_COLORS = [0xc68642, 0x8d5524, 0xf1d9a5, 0x444444, 0xffffff];
+const CAT_COLORS = [0xff9f43, 0x888888, 0x222222, 0xf5f5f5, 0xd2a679];
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+
+function leg(x, z, h, r, m) {
+  const g = new THREE.Group();
+  const l = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.9, h, 8), m);
+  l.position.y = -h / 2;
+  g.add(l);
+  g.position.set(x, h, z);
+  return g;
+}
+
+function buildAnimal(type) {
+  const isDog = type === 'dog';
+  const m = mat(pick(isDog ? DOG_COLORS : CAT_COLORS));
+  const s = isDog ? 1 : 0.7;
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+
+  const legH = 0.2 * s;
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.09 * s, 0.25 * s, 4, 12), m);
+  torso.rotation.x = Math.PI / 2;
+  torso.position.y = legH + 0.07 * s;
+  body.add(torso);
+
+  const head = new THREE.Group();
+  head.position.set(0, legH + 0.2 * s, 0.24 * s);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.085 * s, 16, 12), m);
+  head.add(skull);
+  for (const x of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.014 * s, 8, 8), black);
+    eye.position.set(x * 0.035 * s, 0.02 * s, 0.075 * s);
+    head.add(eye);
+    let ear;
+    if (isDog) {
+      ear = new THREE.Mesh(new THREE.SphereGeometry(0.04 * s, 8, 8), mat(0x5a3a1a));
+      ear.scale.set(0.5, 1.3, 0.8);
+      ear.position.set(x * 0.08 * s, 0.0, -0.01 * s);
+    } else {
+      ear = new THREE.Mesh(new THREE.ConeGeometry(0.03 * s, 0.06 * s, 4), m);
+      ear.position.set(x * 0.045 * s, 0.085 * s, 0);
+    }
+    head.add(ear);
+  }
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.014 * s, 8, 8), black);
+  if (isDog) {
+    const snout = new THREE.Mesh(new THREE.BoxGeometry(0.07 * s, 0.05 * s, 0.07 * s), mat(0xeadbc8));
+    snout.position.set(0, -0.02 * s, 0.08 * s);
+    head.add(snout);
+    nose.position.set(0, -0.0 * s, 0.118 * s);
+  } else {
+    nose.position.set(0, -0.01 * s, 0.083 * s);
+  }
+  head.add(nose);
+  body.add(head);
+
+  const legs = [];
+  for (const [x, z] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+    const l = leg(x * 0.06 * s, z * 0.12 * s, legH, 0.025 * s, m);
+    body.add(l); legs.push(l);
+  }
+
+  const tail = new THREE.Group();
+  tail.position.set(0, legH + 0.12 * s, -0.22 * s);
+  const tl = isDog ? 0.18 * s : 0.3 * s;
+  const tm = new THREE.Mesh(new THREE.CylinderGeometry(0.015 * s, 0.022 * s, tl, 8), m);
+  tm.position.y = tl / 2;
+  tail.add(tm);
+  tail.rotation.x = isDog ? -0.6 : -0.2;
+  body.add(tail);
+
+  const a = {
+    type, root, body, legs, tail, head,
+    radius: isDog ? 0.32 : 0.24,
+    centerY: legH + 0.1 * s,
+    target: new THREE.Vector3(), wait: Math.random() * 2, moving: false,
+    petT: 0, heartT: 0, phase: Math.random() * 10, speed: isDog ? 0.35 : 0.25,
+  };
+  return a;
+}
+
+const animals = [];
+function randomSpot() {
+  const ang = Math.random() * Math.PI * 2, r = 0.5 + Math.random() * 1.6;
+  return new THREE.Vector3(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+}
+function addAnimal(type) {
+  const a = buildAnimal(type);
+  a.root.position.copy(randomSpot());
+  a.target.copy(a.root.position);
+  scene.add(a.root);
+  animals.push(a);
+}
+function removeAnimal(type) {
+  for (let i = animals.length - 1; i >= 0; i--) {
+    if (animals[i].type === type) { scene.remove(animals[i].root); animals.splice(i, 1); return; }
+  }
+}
+function setCount(type, d) {
+  const n = Math.max(0, Math.min(MAX, counts[type] + d));
+  if (n === counts[type]) return;
+  d > 0 ? addAnimal(type) : removeAnimal(type);
+  counts[type] = n;
+  refreshMenus();
+}
+
+// ---------- serduszka ----------
+function heartTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ff3d71';
+  g.beginPath();
+  g.moveTo(64, 112);
+  g.bezierCurveTo(-10, 60, 20, 5, 64, 38);
+  g.bezierCurveTo(108, 5, 138, 60, 64, 112);
+  g.fill();
+  g.fillStyle = '#ffffff66';
+  g.beginPath(); g.ellipse(40, 40, 10, 6, -0.6, 0, 7); g.fill();
+  return new THREE.CanvasTexture(c);
+}
+const heartTex = heartTexture();
+const hearts = [];
+function spawnHeart(pos) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: heartTex, transparent: true, depthWrite: false }));
+  const sz = 0.07 + Math.random() * 0.05;
+  sp.scale.set(sz, sz, sz);
+  sp.position.copy(pos).add(new THREE.Vector3((Math.random() - 0.5) * 0.15, 0.05, (Math.random() - 0.5) * 0.15));
+  scene.add(sp);
+  hearts.push({ sp, age: 0, vx: (Math.random() - 0.5) * 0.15, vz: (Math.random() - 0.5) * 0.15, sz });
+}
+
+// ---------- menu w VR ----------
+const PW = 512, PH = 400;
+const panelCanvas = document.createElement('canvas'); panelCanvas.width = PW; panelCanvas.height = PH;
+const panelTex = new THREE.CanvasTexture(panelCanvas);
+const buttons = [
+  { id: 'dog-', x: 250, y: 110, w: 70, h: 70, label: '−', type: 'dog', d: -1 },
+  { id: 'dog+', x: 410, y: 110, w: 70, h: 70, label: '+', type: 'dog', d: 1 },
+  { id: 'cat-', x: 250, y: 220, w: 70, h: 70, label: '−', type: 'cat', d: -1 },
+  { id: 'cat+', x: 410, y: 220, w: 70, h: 70, label: '+', type: 'cat', d: 1 },
+  { id: 'close', x: 156, y: 322, w: 200, h: 56, label: 'Zamknij', close: true },
+];
+let hoverBtn = null;
+function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function drawPanel() {
+  const g = panelCanvas.getContext('2d');
+  g.clearRect(0, 0, PW, PH);
+  g.fillStyle = 'rgba(255,255,255,0.95)'; rr(g, 0, 0, PW, PH, 36); g.fill();
+  g.fillStyle = '#234'; g.font = 'bold 36px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('Zwierzaki', PW / 2, 45);
+  g.textAlign = 'left'; g.font = '34px system-ui';
+  g.fillText('🐶 Pieski', 24, 145);
+  g.fillText('🐱 Koty', 24, 255);
+  g.textAlign = 'center'; g.font = 'bold 40px system-ui';
+  g.fillText(counts.dog, 365, 147);
+  g.fillText(counts.cat, 365, 257);
+  for (const b of buttons) {
+    g.fillStyle = hoverBtn === b ? '#ff5c8a' : (b.close ? '#9aa8c0' : '#ffb3c7');
+    rr(g, b.x, b.y, b.w, b.h, 16); g.fill();
+    g.fillStyle = '#fff'; g.font = b.close ? 'bold 28px system-ui' : 'bold 44px system-ui';
+    g.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 2);
+  }
+  panelTex.needsUpdate = true;
+}
+const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5 * PH / PW),
+  new THREE.MeshBasicMaterial({ map: panelTex, transparent: true, side: THREE.DoubleSide }));
+panel.visible = false;
+scene.add(panel);
+
+// przycisk hamburger (trzy kreski) w VR
+function burgerTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.beginPath(); g.roundRect(4, 4, 120, 120, 28); g.fill();
+  g.fillStyle = '#234';
+  for (const y of [36, 58, 80]) { g.beginPath(); g.roundRect(30, y, 68, 12, 6); g.fill(); }
+  return new THREE.CanvasTexture(c);
+}
+const burger = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1),
+  new THREE.MeshBasicMaterial({ map: burgerTexture(), transparent: true, side: THREE.DoubleSide }));
+burger.visible = false;
+scene.add(burger);
+
+function refreshMenus() {
+  document.getElementById('nd').textContent = counts.dog;
+  document.getElementById('nc').textContent = counts.cat;
+  drawPanel();
+}
+function togglePanel() {
+  panel.visible = !panel.visible;
+  if (panel.visible) placePanel();
+}
+const headPos = new THREE.Vector3(), headDir = new THREE.Vector3();
+function headYaw() {
+  const cam = renderer.xr.getCamera();
+  cam.getWorldPosition(headPos);
+  cam.getWorldDirection(headDir);
+  headDir.y = 0; if (headDir.lengthSq() < 1e-4) headDir.set(0, 0, -1);
+  headDir.normalize();
+}
+function placePanel() {
+  headYaw();
+  panel.position.copy(headPos).addScaledVector(headDir, 0.7);
+  panel.position.y = headPos.y - 0.05;
+  panel.lookAt(headPos.x, panel.position.y, headPos.z);
+}
+
+// ---------- kontrolery / dłonie ----------
+const controllers = [];
+const tmpM = new THREE.Matrix4();
+const raycaster = new THREE.Raycaster();
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  c.userData.input = null;
+  c.addEventListener('connected', (e) => { c.userData.input = e.data; });
+  c.addEventListener('disconnected', () => { c.userData.input = null; });
+  c.addEventListener('selectstart', () => onSelect(c));
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
+    new THREE.LineBasicMaterial({ color: 0xff5c8a }));
+  line.scale.z = 0.6;
+  c.add(line);
+  scene.add(c);
+  const grip = renderer.xr.getControllerGrip(i);
+  grip.add(new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 12), new THREE.MeshStandardMaterial({ color: 0xffffff })));
+  scene.add(grip);
+  const hand = renderer.xr.getHand(i);
+  scene.add(hand);
+  controllers.push({ c, grip, hand });
+}
+
+function rayHits(c, obj) {
+  tmpM.identity().extractRotation(c.matrixWorld);
+  raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpM);
+  return raycaster.intersectObject(obj, false)[0];
+}
+function panelButtonAt(hit) {
+  const x = hit.uv.x * PW, y = (1 - hit.uv.y) * PH;
+  return buttons.find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;
+}
+function onSelect(c) {
+  if (panel.visible) {
+    const h = rayHits(c, panel);
+    if (h) {
+      const b = panelButtonAt(h);
+      if (b) { b.close ? (panel.visible = false) : setCount(b.type, b.d); buzz(c, 0.4, 40); }
+      return;
+    }
+  }
+  if (burger.visible && rayHits(c, burger)) { togglePanel(); buzz(c, 0.4, 40); }
+}
+function buzz(c, power, ms) {
+  try { c.userData.input?.gamepad?.hapticActuators?.[0]?.pulse(power, ms); } catch (e) {}
+}
+
+const JOINTS = ['index-finger-tip', 'middle-finger-tip', 'thumb-tip', 'wrist', 'middle-finger-metacarpal'];
+const touchPts = []; // {pos, ctrl}
+const _v = new THREE.Vector3();
+function collectTouchPoints() {
+  touchPts.length = 0;
+  for (const k of controllers) {
+    const usingHand = !!k.hand.joints?.['wrist']?.visible || k.c.userData.input?.hand;
+    if (usingHand) {
+      for (const j of JOINTS) {
+        const joint = k.hand.joints?.[j];
+        if (joint && joint.visible !== false) touchPts.push({ pos: joint.getWorldPosition(new THREE.Vector3()), ctrl: k.c });
+      }
+    } else if (k.c.userData.input && k.grip.visible !== false) {
+      touchPts.push({ pos: k.grip.getWorldPosition(new THREE.Vector3()), ctrl: k.c });
+    }
+  }
+}
+
+// ---------- tryb 2D (komputer) ----------
+const mouse = new THREE.Vector2(-9, -9);
+const mRay = new THREE.Raycaster();
+addEventListener('pointermove', (e) => {
+  mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+});
+function mousePetting() {
+  mRay.setFromCamera(mouse, camera);
+  for (const a of animals) {
+    _v.copy(a.root.position); _v.y += a.centerY;
+    if (mRay.ray.distanceToPoint(_v) < a.radius * 0.7) pet(a, 0.016, null);
+  }
+}
+
+// ---------- logika ----------
+function pet(a, dt, ctrl) {
+  a.petT = 0.4;
+  a.heartT -= dt;
+  if (a.heartT <= 0) {
+    a.heartT = 0.18;
+    _v.copy(a.root.position); _v.y += a.centerY + 0.2;
+    spawnHeart(_v);
+    if (ctrl) buzz(ctrl, 0.25, 30);
+  }
+}
+
+function updateAnimals(dt, t) {
+  for (const a of animals) {
+    const petted = a.petT > 0;
+    a.petT -= dt;
+    const p = a.root.position;
+    if (!petted) {
+      if (a.moving) {
+        const dx = a.target.x - p.x, dz = a.target.z - p.z, d = Math.hypot(dx, dz);
+        if (d < 0.05) { a.moving = false; a.wait = 1 + Math.random() * 3; }
+        else {
+          p.x += (dx / d) * a.speed * dt; p.z += (dz / d) * a.speed * dt;
+          const want = Math.atan2(dx, dz);
+          let diff = ((want - a.root.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          a.root.rotation.y += diff * Math.min(1, dt * 5);
+        }
+      } else {
+        a.wait -= dt;
+        if (a.wait <= 0) { a.target.copy(randomSpot()); a.moving = true; }
+      }
+    }
+    const walking = a.moving && !petted;
+    const sw = walking ? Math.sin(t * 10 + a.phase) * 0.6 : 0;
+    a.legs.forEach((l, i) => { l.rotation.x = (i === 0 || i === 3 ? sw : -sw); });
+    const wag = petted ? 14 : (a.type === 'dog' ? 4 : 1.5);
+    const amp = petted ? 0.6 : (a.type === 'dog' ? 0.25 : 0.15);
+    a.tail.rotation.z = Math.sin(t * wag + a.phase) * amp;
+    a.body.position.y = petted ? Math.abs(Math.sin(t * 12 + a.phase)) * 0.025 : (walking ? Math.abs(Math.sin(t * 10 + a.phase)) * 0.008 : 0);
+    a.head.rotation.x = petted ? 0.3 : 0;
+  }
+}
+
+function updateHearts(dt) {
+  for (let i = hearts.length - 1; i >= 0; i--) {
+    const h = hearts[i];
+    h.age += dt;
+    h.sp.position.y += 0.35 * dt;
+    h.sp.position.x += h.vx * dt + Math.sin(h.age * 6) * 0.002;
+    h.sp.position.z += h.vz * dt;
+    const k = h.age / 1.6;
+    h.sp.material.opacity = Math.max(0, 1 - k * k);
+    const s = h.sz * (1 + k * 0.6); h.sp.scale.set(s, s, s);
+    if (k >= 1) { scene.remove(h.sp); h.sp.material.dispose(); hearts.splice(i, 1); }
+  }
+}
+
+const burgerTarget = new THREE.Vector3();
+function updateBurger() {
+  headYaw();
+  const right = new THREE.Vector3(-headDir.z, 0, headDir.x); // w prawo od kierunku patrzenia... odwrócone niżej
+  burgerTarget.copy(headPos).addScaledVector(headDir, 0.5).addScaledVector(right, -0.28);
+  burgerTarget.y = headPos.y - 0.28;
+  burger.position.lerp(burgerTarget, 0.06);
+  burger.lookAt(headPos);
+  burger.scale.setScalar(1);
+  // podświetl hover w panelu / burgerze
+  let hb = null, hoverBurger = false;
+  for (const k of controllers) {
+    if (panel.visible) { const h = rayHits(k.c, panel); if (h) hb = panelButtonAt(h) || hb; }
+    if (rayHits(k.c, burger)) hoverBurger = true;
+  }
+  // dotyk palcem w hamburger
+  for (const p of touchPts) if (p.pos.distanceTo(burger.position) < 0.05) {
+    if (!burger.userData.cool) { burger.userData.cool = 1; togglePanel(); buzz(p.ctrl, 0.5, 50); }
+  }
+  if (burger.userData.cool && !touchPts.some((p) => p.pos.distanceTo(burger.position) < 0.08)) burger.userData.cool = 0;
+  if (hb !== hoverBtn) { hoverBtn = hb; drawPanel(); }
+  burger.scale.setScalar(hoverBurger ? 1.2 : 1);
+}
+
+// ---------- start / pętla ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  const inXR = renderer.xr.isPresenting;
+  if (inXR) {
+    collectTouchPoints();
+    for (const a of animals) {
+      _v.copy(a.root.position); _v.y += a.centerY;
+      for (const p of touchPts) if (p.pos.distanceTo(_v) < a.radius) { pet(a, dt, p.ctrl); break; }
+    }
+    updateBurger();
+  } else {
+    mousePetting();
+  }
+  updateAnimals(dt, t);
+  updateHearts(dt);
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// menu HTML
+document.getElementById('burger').onclick = () => {
+  const m = document.getElementById('menu');
+  m.style.display = m.style.display === 'block' ? 'none' : 'block';
+};
+document.querySelectorAll('#menu button').forEach((b) => {
+  b.onclick = () => setCount(b.dataset.t, +b.dataset.d);
+});
+
+// wejście w AR
+const enter = document.getElementById('enter');
+if (navigator.xr) {
+  navigator.xr.isSessionSupported('immersive-ar').then((ok) => {
+    if (!ok) return;
+    enter.style.display = 'block';
+    enter.onclick = async () => {
+      const session = await navigator.xr.requestSession('immersive-ar', {
+        optionalFeatures: ['local-floor', 'hand-tracking', 'hit-test'],
+      });
+      scene.background = null;          // przezroczyste tło = passthrough
+      renderer.setClearColor(0x000000, 0);
+      floor.visible = false;            // widać prawdziwą podłogę
+      await renderer.xr.setSession(session);
+      burger.visible = true;
+      headYaw();
+      burger.position.copy(headPos).addScaledVector(headDir, 0.5); burger.position.y -= 0.28;
+      session.addEventListener('end', () => {
+        scene.background = new THREE.Color(0xcfe8ff);
+        floor.visible = true; burger.visible = false; panel.visible = false;
+      });
+    };
+  });
+}
+
+for (let i = 0; i < counts.dog; i++) addAnimal('dog');
+for (let i = 0; i < counts.cat; i++) addAnimal('cat');
+refreshMenus();
+<script>if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js");</script>
+</script>
+</body>
+</html>
+
